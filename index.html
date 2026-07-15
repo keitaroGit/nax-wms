@@ -1053,7 +1053,8 @@ var camLastTimestamp = 0;
 function openCamera(fieldId, qrType) {
   camTargetField = fieldId;
   // Get the camera page URL (same GAS deployment, different file)
-    var camUrl = 'camera.html?field=' + encodeURIComponent(fieldId) + '&type=' + encodeURIComponent(qrType);480,height=800');
+  var camUrl = 'camera.html?field=' + encodeURIComponent(fieldId) + '&type=' + encodeURIComponent(qrType);
+  camWindow = window.open(camUrl, 'nax_camera', 'width=480,height=800');
   // Listen for postMessage from camera window
   window.addEventListener('message', onCameraMessage);
   // Also poll localStorage as fallback
