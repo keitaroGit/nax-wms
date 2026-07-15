@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>NAX QR Scanner</title>
+<script src="https://unpkg.com/@zxing/library@0.18.6/umd/index.min.js"></script>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: #000; color: #fff; font-family: sans-serif; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+header { background: #1a1a2e; padding: 14px 16px; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; }
+.title { font-size: 17px; font-weight: 700; color: #fff; }
+.subtitle { font-size: 12px; color: #e8a838; margin-top: 2px; }
+.close-btn { background: #c0392b; color: #fff; border: none; border-radius: 10px; padding: 12px 20px; font-size: 16px; font-weight: 700; cursor: pointer; }
+.viewport { position: relative; flex: 1; overflow: hidden; }
+video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.frame-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
+.scan-frame { width: 70vw; height: 70vw; max-width: 300px; max-height: 300px; position: relative; }
+.corner { position: absolute; width: 28px; height: 28px; border-color: #e8a838; border-style: solid; }
+.corner.tl { top: 0; left: 0; border-width: 4px 0 0 4px; border-radius: 4px 0 0 0; }
+.corner.tr { top: 0; right: 0; border-width: 4px 4px 0 0; border-radius: 0 4px 0 0; }
+.corner.bl { bottom: 0; left: 0; border-width: 0 0 4px 4px; border-radius: 0 0 0 4px; }
+.corner.br { bottom: 0; right: 0; border-width: 0 4px 4px 0; border-radius: 0 0 4px 0; }
+.scan-line { position: absolute; left: 0; right: 0; height: 2px; background: #e8a838; opacity: 0.8; animation: scanline 2s linear infinite; }
+@keyframes scanline { 0% { top: 0; } 100% { top: 100%; } }
+.dim { position: absolute; background: rgba(0,0,0,0.5); }
+.dim-top    { top: 0; left: 0; right: 0; }
+.dim-bottom { bottom: 0; left: 0; right: 0; }
+.dim-left   { left: 0; }
+.dim-right  { right: 0; }
+.status-bar { background: #1a1a2e; padding: 16px; text-align: center; flex-shrink: 0; }
+.status-text { font-size: 16px; font-weight: 600; color: #e8a838; }
+.status-hint { font-size: 12px; color: #aaa; margin-top: 6px; }
+.result-bar { background: #2e7d32; padding: 16px; text-align: center; display: none; flex-shrink: 0; }
+.result-bar.show { display: block; }
+.result-text { font-size: 16px; font-weight: 700; color: #fff; word-break: break-all; }
+.result-sub { font-size: 13px; color: #a5d6a7; margin-top: 6px; }
+.error-bar { background: #c0392b; padding: 12px; text-align: center; display: none; flex-shrink: 0; }
+.error-bar.show { display: block; font-size: 14px; color: #fff; }
+.btn-row { display: flex; gap: 10px; padding: 12px 16px; background: #111; flex-shrink: 0; }
+.btn-row button { flex: 1; padding: 16px; border: none; border-radius: 10px; font-size: 16px; font-weight: 700; cursor: pointer; }
+.btn-rescan { background: #1a1a2e; color: #fff; }
+.btn-use    { background: #2e7d32; color: #fff; display: none; }
+.btn-use.show { display: block; }
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <div class="title" id="scan-title">📷 Scan QR Code</div>
+    <div class="subtitle" id="scan-subtitle">Point camera at QR code</div>
+  </div>
+  <button class="close-btn" onclick="cancelScan()">✕</button>
+</header>
+
+<div class="viewport">
+  <video id="video" playsinline></video>
+
+  <!-- Dimming overlay -->
+  <div class="dim dim-top"    id="dim-top"></div>
+  <div class="dim dim-bottom" id="dim-bottom"></div>
+  <div class="dim dim-left"   id="dim-left"></div>
+  <div class="dim dim-right"  id="dim-right"></div>
+
+  <div class="frame-overlay">
+    <div class="scan-frame">
+      <div class="corner tl"></div>
+      <div class="corner tr"></div>
+      <div class="corner bl"></div>
+      <div class="corner br"></div>
+      <div class="scan-line"></div>
+    </div>
+  </div>
+</div>
+
+<div class="status-bar" id="status-bar">
+  <div class="status-text" id="status-text">Starting camera...</div>
+  <div class="status-hint">Hold QR code inside the frame</div>
+</div>
+
+<div class="result-bar" id="result-bar">
+  <div class="result-text" id="result-text"></div>
+  <div class="result-sub" id="result-sub"></div>
+</div>
+
+<div class="error-bar" id="error-bar"></div>
+
+<div class="btn-row">
+  <button class="btn-rescan" onclick="rescan()">🔄 Scan Again</button>
+  <button class="btn-use show" id="btn-use" onclick="useResult()" style="display:none;">✓ Use This QR</button>
+</div>
+
+<script>
+var codeReader = null;
+var lastResult = '';
+var targetField = '';
+var targetType  = '';
+var autoClose   = true;
+
+// Read params from URL
+function getParam(name) {
+  var params = new URLSearchParams(window.location.search);
+  return params.get(name) || '';
+}
+
+targetField = getParam('field');
+targetType  = getParam('type');
+autoClose   = getParam('auto') !== 'false';
+
+// Set title
+var titles = { LOC: '📍 Scan Location QR', CARGO: '📦 Scan Cargo QR' };
+document.getElementById('scan-title').textContent = titles[targetType] || '📷 Scan QR Code';
+document.getElementById('scan-subtitle').textContent =
+  targetType === 'LOC'   ? 'Point at a Location label' :
+  targetType === 'CARGO' ? 'Point at a Cargo label' : 'Point camera at QR code';
+
+// Position dim overlays around the scan frame
+function positionOverlays() {
+  var vw = window.innerWidth;
+  var vh = document.querySelector('.viewport').offsetHeight;
+  var frameSize = Math.min(vw * 0.70, 300);
+  var fx = (vw - frameSize) / 2;
+  var fy = (vh - frameSize) / 2;
+
+  document.getElementById('dim-top').style.cssText    = 'top:0;left:0;right:0;height:' + fy + 'px;';
+  document.getElementById('dim-bottom').style.cssText = 'bottom:0;left:0;right:0;height:' + (vh - fy - frameSize) + 'px;';
+  document.getElementById('dim-left').style.cssText   = 'top:' + fy + 'px;left:0;width:' + fx + 'px;height:' + frameSize + 'px;';
+  document.getElementById('dim-right').style.cssText  = 'top:' + fy + 'px;right:0;width:' + (vw - fx - frameSize) + 'px;height:' + frameSize + 'px;';
+}
+
+window.addEventListener('resize', positionOverlays);
+
+// Start scanner
+function startScanner() {
+  document.getElementById('status-text').textContent = 'Starting camera...';
+  document.getElementById('error-bar').classList.remove('show');
+  document.getElementById('result-bar').classList.remove('show');
+  document.getElementById('btn-use').style.display = 'none';
+  lastResult = '';
+
+  codeReader = new ZXing.BrowserQRCodeReader();
+  codeReader.listVideoInputDevices()
+    .then(function(devices) {
+      if (!devices || devices.length === 0) {
+        showError('No camera found on this device');
+        return;
+      }
+      // Prefer back camera
+      var deviceId = devices[0].deviceId;
+      for (var i = 0; i < devices.length; i++) {
+        var label = (devices[i].label || '').toLowerCase();
+        if (label.indexOf('back') >= 0 || label.indexOf('rear') >= 0 || label.indexOf('environment') >= 0) {
+          deviceId = devices[i].deviceId;
+          break;
+        }
+        // Last device is usually back camera on mobile
+        deviceId = devices[devices.length - 1].deviceId;
+      }
+      document.getElementById('status-text').textContent = 'Camera ready — aim at QR';
+      positionOverlays();
+      return codeReader.decodeFromVideoDevice(deviceId, 'video', function(result, err) {
+        if (result) {
+          onDetected(result.getText());
+        }
+        // Ignore errors (continuous scanning)
+      });
+    })
+    .catch(function(err) {
+      showError('Camera error: ' + (err.message || err));
+    });
+}
+
+function onDetected(text) {
+  if (lastResult === text) return; // Debounce
+  lastResult = text;
+  if (navigator.vibrate) navigator.vibrate([80, 40, 80]);
+
+  document.getElementById('result-text').textContent = text;
+  document.getElementById('result-sub').textContent  = 'Detected — tap Use or scan again';
+  document.getElementById('result-bar').classList.add('show');
+  document.getElementById('status-text').textContent = '✓ QR Detected!';
+  document.getElementById('btn-use').style.display = 'block';
+
+  if (autoClose) {
+    sendResult(text);
+  }
+}
+
+function useResult() {
+  if (lastResult) sendResult(lastResult);
+}
+
+function sendResult(text) {
+  // Store result in localStorage for WMS to pick up
+  try {
+    localStorage.setItem('nax_qr_result', JSON.stringify({
+      field: targetField,
+      value: text,
+      timestamp: Date.now()
+    }));
+  } catch(e) {}
+  // Also try postMessage to opener
+  if (window.opener) {
+    try { window.opener.postMessage({ type: 'nax_qr', field: targetField, value: text }, '*'); } catch(e) {}
+    window.close();
+  } else {
+    // Redirect back
+    window.history.back();
+  }
+}
+
+function cancelScan() {
+  stopScanner();
+  if (window.opener) {
+    window.close();
+  } else {
+    window.history.back();
+  }
+}
+
+function rescan() {
+  lastResult = '';
+  document.getElementById('result-bar').classList.remove('show');
+  document.getElementById('btn-use').style.display = 'none';
+  document.getElementById('status-text').textContent = 'Camera ready — aim at QR';
+}
+
+function stopScanner() {
+  if (codeReader) {
+    try { codeReader.reset(); } catch(e) {}
+    codeReader = null;
+  }
+}
+
+function showError(msg) {
+  document.getElementById('error-bar').textContent = '⚠ ' + msg;
+  document.getElementById('error-bar').classList.add('show');
+  document.getElementById('status-text').textContent = 'Error';
+}
+
+// Start on load
+window.onload = startScanner;
+window.onunload = stopScanner;
+</script>
+</body>
+</html>
