@@ -106,7 +106,7 @@ function getParam(name) {
 
 targetField = getParam('field');
 targetType  = getParam('type');
-autoClose   = getParam('auto') !== 'false';
+autoClose   = false; // Always wait for user confirmation
 
 // Set title
 var titles = { LOC: '📍 Scan Location QR', CARGO: '📦 Scan Cargo QR' };
@@ -177,22 +177,21 @@ function onDetected(text) {
   if (navigator.vibrate) navigator.vibrate([80, 40, 80]);
 
   document.getElementById('result-text').textContent = text;
-  document.getElementById('result-sub').textContent  = 'Detected — tap Use or scan again';
+  document.getElementById('result-sub').textContent  = 'Tap "Use This QR" to confirm';
   document.getElementById('result-bar').classList.add('show');
   document.getElementById('status-text').textContent = '✓ QR Detected!';
   document.getElementById('btn-use').style.display = 'block';
-
-  if (autoClose) {
-    sendResult(text);
-  }
+  // Do NOT auto-close — wait for user to tap Use
 }
 
 function useResult() {
-  if (lastResult) sendResult(lastResult);
+  if (!lastResult) return;
+  sendResult(lastResult);
 }
 
 function sendResult(text) {
-  // Store result in localStorage for WMS to pick up
+  stopScanner();
+  // Save to localStorage — WMS polls this
   try {
     localStorage.setItem('nax_qr_result', JSON.stringify({
       field: targetField,
@@ -200,23 +199,28 @@ function sendResult(text) {
       timestamp: Date.now()
     }));
   } catch(e) {}
-  // Also try postMessage to opener
-  if (window.opener) {
-    try { window.opener.postMessage({ type: 'nax_qr', field: targetField, value: text }, '*'); } catch(e) {}
-    window.close();
+
+  // Try postMessage to opener window
+  if (window.opener && !window.opener.closed) {
+    try {
+      window.opener.postMessage({ type: 'nax_qr', field: targetField, value: text }, '*');
+    } catch(e) {}
+    setTimeout(function() { window.close(); }, 200);
   } else {
-    // Redirect back
-    window.history.back();
+    // No opener — show confirmation then go back
+    document.getElementById('status-text').textContent = '✓ Saved! Returning...';
+    document.getElementById('result-sub').textContent = 'QR data sent to WMS';
+    setTimeout(function() {
+      try { window.close(); } catch(e) {}
+      try { window.history.back(); } catch(e) {}
+    }, 1000);
   }
 }
 
 function cancelScan() {
   stopScanner();
-  if (window.opener) {
-    window.close();
-  } else {
-    window.history.back();
-  }
+  try { window.close(); } catch(e) {}
+  try { window.history.back(); } catch(e) {}
 }
 
 function rescan() {
